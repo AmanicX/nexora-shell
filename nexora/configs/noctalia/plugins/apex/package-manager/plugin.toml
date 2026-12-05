@@ -1,0 +1,22 @@
+id = "apex/package-manager"
+name = "Package Manager"
+version = "0.3.0"
+plugin_api = 42
+author = "apex"
+description = "Install and remove packages from Noctalia's launcher."
+icon = "package"
+dependencies = ["python3", "python-pillow", "python-gobject", "gtk4", "kitty", "pacman"]
+
+[[setting]]
+key = "enable_changes"
+type = "bool"
+label_key = "settings.enable_changes.label"
+description_key = "settings.enable_changes.description"
+default = false
+
+[[launcher_provider]]
+id = "packager"
+entry = "packager.luau"
+prefix = "packager"
+glyph = "package"
+debounce_ms = 250

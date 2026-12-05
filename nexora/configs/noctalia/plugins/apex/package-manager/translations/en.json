@@ -1,0 +1,4 @@
+{
+  "settings.enable_changes.label": "Allow package changes",
+  "settings.enable_changes.description": "Off for launcher testing. Turning this on permits confirmed installs and removals on the real system."
+}

@@ -1,0 +1,8 @@
+id = "apex/greeter"
+name = "SilentSDDM Greeter"
+version = "0.1.0"
+plugin_api = 42
+author = "apex"
+description = "Preview SilentSDDM presets in Noctalia's launcher."
+icon = "palette"
+dependencies = ["python3", "sddm"]

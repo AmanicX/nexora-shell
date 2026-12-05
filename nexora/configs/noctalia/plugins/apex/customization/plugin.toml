@@ -1,0 +1,15 @@
+id = "apex/customization"
+name = "Desktop Customization"
+version = "0.1.0"
+plugin_api = 42
+author = "apex"
+description = "Preview and choose login and terminal themes."
+icon = "palette"
+dependencies = ["python3", "sddm", "oh-my-posh", "kitty"]
+
+[[launcher_provider]]
+id = "customization"
+entry = "customization.luau"
+prefix = "customization"
+glyph = "palette"
+debounce_ms = 150

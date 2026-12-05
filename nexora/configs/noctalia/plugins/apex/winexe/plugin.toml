@@ -1,0 +1,8 @@
+id = "apex/winexe"
+name = "Windows executable"
+version = "0.1.0"
+plugin_api = 42
+author = "apex"
+description = "Test and register Windows executables with Wine."
+icon = "brand-windows"
+dependencies = ["python3", "python-gobject", "gtk4", "python-pillow"]
