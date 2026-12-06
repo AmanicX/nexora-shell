@@ -2,7 +2,8 @@
 # Local launcher for the Nexora Shell development build.
 set -Eeuo pipefail
 
-root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+script_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
+root="$(cd -- "$(dirname -- "${script_path}")/.." && pwd -P)"
 binary="${root}/build-release/noctalia"
 if [[ ! -x "${binary}" ]]; then
     printf 'Nexora Shell is not built: %s\n' "${binary}" >&2
