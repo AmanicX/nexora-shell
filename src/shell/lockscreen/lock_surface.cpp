@@ -14,6 +14,7 @@
 #include "shell/lockscreen/lockscreen_session_actions.h"
 #include "shell/lockscreen/lockscreen_transition_cover.h"
 #include "shell/lockscreen/lockscreen_widgets_host.h"
+#include "shell/profile/avatar_path.h"
 #include "shell/render/blur_cache.h"
 #include "shell/render/wallpaper_node.h"
 #include "shell/session/session_action_meta.h"
@@ -35,6 +36,7 @@
 #include <cmath>
 #include <ctime>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <string_view>
 #include <tuple>
@@ -45,6 +47,64 @@
 namespace {
 
   constexpr Logger kLog("lockscreen");
+
+  enum class GreeterAlign : std::uint8_t {
+    Center,
+    Left,
+    Right,
+  };
+
+  struct GreeterLayout {
+    GreeterAlign align = GreeterAlign::Center;
+    float margin = 50.0F;
+  };
+
+  GreeterLayout readGreeterLayout() {
+    GreeterLayout layout;
+    std::ifstream file("/usr/share/sddm/themes/silent/configs/nexora.conf");
+    if (!file.is_open()) {
+      return layout;
+    }
+    bool inLoginArea = false;
+    std::string line;
+    while (std::getline(file, line)) {
+      const auto first = line.find_first_not_of(" \t\r\n");
+      if (first == std::string::npos) {
+        continue;
+      }
+      const auto last = line.find_last_not_of(" \t\r\n");
+      const std::string_view trimmed(line.data() + first, last - first + 1);
+      if (trimmed.front() == '[' && trimmed.back() == ']') {
+        inLoginArea = (trimmed == "[LoginScreen.LoginArea]");
+        continue;
+      }
+      if (!inLoginArea) {
+        continue;
+      }
+      if (trimmed.starts_with("position")) {
+        if (trimmed.find("\"left\"") != std::string_view::npos) {
+          layout.align = GreeterAlign::Left;
+        } else if (trimmed.find("\"right\"") != std::string_view::npos) {
+          layout.align = GreeterAlign::Right;
+        } else {
+          layout.align = GreeterAlign::Center;
+        }
+      } else if (trimmed.starts_with("margin")) {
+        const auto eq = trimmed.find('=');
+        if (eq != std::string_view::npos) {
+          const std::string val(trimmed.substr(eq + 1));
+          try {
+            const float parsed = std::stof(val);
+            if (parsed > 0.0F) {
+              layout.margin = parsed;
+            }
+          } catch (...) {
+          }
+        }
+      }
+    }
+    return layout;
+  }
 
   const ext_session_lock_surface_v1_listener kLockSurfaceListener = {
       .configure = &LockSurface::handleConfigure,
@@ -191,13 +251,71 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       ui::flex(
           FlexDirection::Vertical,
           {
+              .out = &m_clockHeader,
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::Center,
+              .gap = 2.0F,
+              .configure = [](Flex& flex) { flex.setZIndex(3); },
+          }
+      )
+  );
+  m_clockHeader->addChild(
+      ui::label({
+          .out = &m_clockLabel,
+          .text = "00:00",
+          .fontSize = 72.0F,
+          .fontWeight = FontWeight::Bold,
+          .color = colorSpecFromRole(ColorRole::Primary),
+          .maxLines = 1,
+          .textAlign = TextAlign::Center,
+      })
+  );
+  m_clockHeader->addChild(
+      ui::label({
+          .out = &m_dateLabel,
+          .text = "",
+          .fontSize = 15.0F,
+          .fontWeight = FontWeight::SemiBold,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .textAlign = TextAlign::Center,
+      })
+  );
+
+  m_root.addChild(
+      ui::flex(
+          FlexDirection::Horizontal,
+          {
+              .out = &m_coverHintRow,
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::Center,
+              .configure = [](Flex& flex) { flex.setZIndex(3); },
+          }
+      )
+  );
+  m_coverHintRow->addChild(
+      ui::label({
+          .out = &m_coverHintLabel,
+          .text = "Press any key",
+          .fontSize = 14.0F,
+          .fontWeight = FontWeight::Medium,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .textAlign = TextAlign::Center,
+      })
+  );
+
+  m_root.addChild(
+      ui::flex(
+          FlexDirection::Vertical,
+          {
               .out = &m_loginPanel,
-              .align = FlexAlign::Stretch,
-              .justify = FlexJustify::Start,
-              .gap = Style::spaceSm,
-              .paddingV = Style::spaceLg,
-              .paddingH = Style::spaceLg,
-              .configure = [](Flex& flex) { flex.setZIndex(2); },
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::Center,
+              .gap = 12.0F,
+              .paddingV = Style::spaceMd,
+              .paddingH = Style::spaceMd,
+              .configure = [](Flex& flex) { flex.setZIndex(3); },
           }
       )
   );
@@ -206,13 +324,81 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       ui::flex(
           FlexDirection::Horizontal,
           {
+              .out = &m_avatarContainer,
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::Center,
+              .widthPolicy = FlexSizePolicy::Content,
+              .heightPolicy = FlexSizePolicy::Content,
+              .clipChildren = true,
+              .configure = [](Flex& flex) {
+                flex.setMinWidth(120.0F);
+                flex.setMaxWidth(120.0F);
+                flex.setMinHeight(120.0F);
+                flex.setMaxHeight(120.0F);
+                flex.setStyleRadius(60.0F);
+              },
+          }
+      )
+  );
+  m_avatarContainer->addChild(
+      ui::image({
+          .out = &m_avatarImage,
+          .fit = ImageFit::Cover,
+          .radius = 60.0F,
+          .width = 120.0F,
+          .height = 120.0F,
+          .visible = false,
+          .configure = [this](Image& image) { image.setAsyncReadyCallback([this] { requestUpdate(); }); },
+      })
+  );
+  m_avatarContainer->addChild(
+      ui::glyph({
+          .out = &m_avatarFallbackGlyph,
+          .glyph = "user",
+          .glyphSize = 48.0F,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .visible = true,
+      })
+  );
+  m_loginPanel->addChild(
+      ui::flex(
+          FlexDirection::Vertical,
+          {
+              .out = &m_loginDetailsCol,
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::Center,
+              .gap = 10.0F,
+              .widthPolicy = FlexSizePolicy::Content,
+              .heightPolicy = FlexSizePolicy::Content,
+          }
+      )
+  );
+  m_loginDetailsCol->addChild(
+      ui::label({
+          .out = &m_usernameLabel,
+          .text = "",
+          .fontSize = 18.0F,
+          .fontWeight = FontWeight::Bold,
+          .color = colorSpecFromRole(ColorRole::OnSurface),
+          .maxLines = 1,
+          .textAlign = TextAlign::Center,
+      })
+  );
+
+  m_root.addChild(
+      ui::flex(
+          FlexDirection::Horizontal,
+          {
               .out = &m_infoRow,
               .align = FlexAlign::Center,
-              .justify = FlexJustify::Start,
+              .justify = FlexJustify::Center,
               .gap = Style::spaceMd,
+              .paddingV = Style::spaceSm,
+              .paddingH = Style::spaceMd,
               .widthPolicy = FlexSizePolicy::Fill,
               .heightPolicy = FlexSizePolicy::Content,
               .visible = false,
+              .configure = [](Flex& flex) { flex.setZIndex(4); },
           }
       )
   );
@@ -531,7 +717,7 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       })
   );
 
-  m_loginPanel->addChild(
+  m_loginDetailsCol->addChild(
       ui::flex(
           FlexDirection::Horizontal,
           {
@@ -614,7 +800,7 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       ui::button({
           .out = &m_loginButton,
           .text = "",
-          .glyph = "check",
+          .glyph = "arrow-right",
           .glyphSize = 16.0F,
           .variant = ButtonVariant::Primary,
           .onClick =
@@ -627,17 +813,18 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       })
   );
 
-  m_loginPanel->addChild(
+  m_root.addChild(
       ui::flex(
           FlexDirection::Horizontal,
           {
               .out = &m_sessionRow,
-              .align = FlexAlign::Stretch,
-              .justify = FlexJustify::SpaceBetween,
+              .align = FlexAlign::Center,
+              .justify = FlexJustify::End,
               .gap = Style::spaceSm,
-              .widthPolicy = FlexSizePolicy::Fill,
+              .widthPolicy = FlexSizePolicy::Content,
               .heightPolicy = FlexSizePolicy::Content,
               .visible = false,
+              .configure = [](Flex& flex) { flex.setZIndex(4); },
           }
       )
   );
@@ -754,6 +941,14 @@ void LockSurface::setLockedState(bool locked) {
     return;
   }
   m_locked = locked;
+  if (const auto animation = std::exchange(m_revealAnimation, 0); animation != 0) {
+    m_animations.cancel(animation);
+  }
+  m_loginRevealed = false;
+  m_revealProgress = 0.0F;
+  if (m_wallpaper != nullptr) {
+    m_wallpaper->setTransition(WallpaperTransition::Fade, 0.0F, TransitionParams{});
+  }
   if (m_locked) {
     // Never carry a revealed password across lock cycles.
     if (m_passwordField != nullptr) {
@@ -762,11 +957,84 @@ void LockSurface::setLockedState(bool locked) {
     if (m_passwordRevealButton != nullptr) {
       m_passwordRevealButton->setGlyph("eye");
     }
-    focusPasswordField();
+    m_inputDispatcher.setFocus(nullptr);
   } else {
     m_inputDispatcher.setFocus(nullptr);
   }
   requestUpdate();
+}
+
+void LockSurface::setLoginRevealed(bool revealed) {
+  if (m_loginRevealed == revealed) {
+    return;
+  }
+  m_loginRevealed = revealed;
+  if (const auto animation = std::exchange(m_revealAnimation, 0); animation != 0) {
+    m_animations.cancel(animation);
+  }
+  if (revealed) {
+    focusPasswordField();
+  } else {
+    m_inputDispatcher.setFocus(nullptr);
+  }
+  const float target = revealed ? 1.0F : 0.0F;
+  if (m_clockHeader != nullptr) {
+    m_clockHeader->setVisible(true);
+  }
+  if (m_coverHintRow != nullptr) {
+    m_coverHintRow->setVisible(true);
+  }
+  if (m_loginPanel != nullptr) {
+    m_loginPanel->setVisible(true);
+  }
+  if (m_sessionRow != nullptr && !m_sessionButtons.empty()) {
+    m_sessionRow->setVisible(true);
+  }
+  m_revealAnimation = m_animations.animateTimer(
+      m_revealProgress, target, 420.0F, Easing::EaseInOutCubic,
+      [this](float progress) {
+        m_revealProgress = progress;
+        applyRevealProgress();
+        requestRedraw();
+      },
+      [this, target] {
+        m_revealAnimation = 0;
+        m_revealProgress = target;
+        applyRevealProgress();
+        requestLayout();
+        requestRedraw();
+      },
+      this
+  );
+  applyRevealProgress();
+  requestLayout();
+  requestRedraw();
+}
+
+void LockSurface::applyRevealProgress() {
+  const float p = std::clamp(m_revealProgress, 0.0F, 1.0F);
+  const float coverOpacity = std::clamp(1.0F - p * 1.6F, 0.0F, 1.0F);
+  const float loginOpacity = std::clamp((p - 0.25F) / 0.75F, 0.0F, 1.0F);
+  if (m_wallpaper != nullptr) {
+    m_wallpaper->setTransition(WallpaperTransition::Fade, p, TransitionParams{});
+  }
+  if (m_clockHeader != nullptr) {
+    m_clockHeader->setOpacity(coverOpacity);
+    m_clockHeader->setPosition(m_clockBaseX, m_clockBaseY - 18.0F * p);
+  }
+  if (m_coverHintRow != nullptr) {
+    m_coverHintRow->setOpacity(coverOpacity);
+  }
+  if (m_loginPanel != nullptr) {
+    m_loginPanel->setOpacity(loginOpacity);
+    m_loginPanel->setPosition(m_loginBaseX, m_loginBaseY + 18.0F * (1.0F - p));
+  }
+  if (m_sessionRow != nullptr) {
+    m_sessionRow->setOpacity(loginOpacity);
+  }
+  if (m_authPanel != nullptr) {
+    m_authPanel->setOpacity(loginOpacity);
+  }
 }
 
 bool LockSurface::passwordFieldContainsPoint(float sceneX, float sceneY) const {
@@ -999,10 +1267,11 @@ bool LockSurface::exitTransitionComplete() const noexcept {
 }
 
 void LockSurface::setBackgroundStyle(float blurIntensity, float tintIntensity, const ColorSpec& tintColor) {
-  if (m_blurIntensity == blurIntensity && m_tintIntensity == tintIntensity && m_tintColor == tintColor) {
+  const float effectiveBlur = std::max(blurIntensity, 0.75F);
+  if (m_blurIntensity == effectiveBlur && m_tintIntensity == tintIntensity && m_tintColor == tintColor) {
     return;
   }
-  m_blurIntensity = blurIntensity;
+  m_blurIntensity = effectiveBlur;
   m_tintIntensity = tintIntensity;
   m_tintColor = tintColor;
   m_captureDirty = true;
@@ -1072,7 +1341,14 @@ void LockSurface::onPointerEvent(const PointerEvent& event) {
     const bool pressed = event.pressed;
     const auto x = static_cast<float>(event.sx);
     const auto y = static_cast<float>(event.sy);
-    if (m_locked && pressed && passwordFieldContainsPoint(x, y)) {
+    if (m_locked && pressed && !m_loginRevealed) {
+      const bool onMedia = m_infoRow != nullptr && m_infoRow->visible() && m_infoRow->containsScenePoint(x, y);
+      if (!onMedia) {
+        setLoginRevealed(true);
+        return;
+      }
+    }
+    if (m_locked && pressed && m_loginRevealed && passwordFieldContainsPoint(x, y)) {
       focusPasswordField();
     }
     m_inputDispatcher.pointerButton(x, y, event.button, pressed, event.serial, event.time, event.touch);
@@ -1142,6 +1418,24 @@ void LockSurface::onKeyboardEvent(const KeyboardEvent& event) {
       }
       return;
     }
+    if (!m_loginRevealed) {
+      const bool isModifier = event.sym == XKB_KEY_Shift_L || event.sym == XKB_KEY_Shift_R
+          || event.sym == XKB_KEY_Control_L || event.sym == XKB_KEY_Control_R
+          || event.sym == XKB_KEY_Alt_L || event.sym == XKB_KEY_Alt_R
+          || event.sym == XKB_KEY_Super_L || event.sym == XKB_KEY_Super_R
+          || event.sym == XKB_KEY_Caps_Lock || event.sym == XKB_KEY_Escape;
+      if (!isModifier) {
+        setLoginRevealed(true);
+      }
+      return;
+    }
+    if (event.sym == XKB_KEY_Escape && !m_authenticating) {
+      if (!m_password.empty() && m_onPasswordChanged) {
+        m_onPasswordChanged(std::string{});
+      }
+      setLoginRevealed(false);
+      return;
+    }
   }
 
   if (m_locked
@@ -1202,8 +1496,21 @@ void LockSurface::layoutCoverOnly(std::uint32_t width, std::uint32_t height) {
   m_root.setSize(sw, sh);
   m_backgroundLayer->setVisible(false);
   m_widgetLayer->setVisible(false);
+  if (m_clockHeader != nullptr) {
+    m_clockHeader->setVisible(false);
+  }
+  if (m_coverHintRow != nullptr) {
+    m_coverHintRow->setVisible(false);
+  }
   m_loginPanel->setVisible(false);
+  if (m_infoRow != nullptr) {
+    m_infoRow->setVisible(false);
+  }
+  if (m_sessionRow != nullptr) {
+    m_sessionRow->setVisible(false);
+  }
   m_authPanel->setVisible(false);
+  applyRevealProgress();
   layoutTransitionCover();
   syncTransitionCover();
 }
@@ -1303,6 +1610,7 @@ void LockSurface::prepareFrame(bool needsUpdate, bool needsLayout) {
   if (needsUpdate) {
     UiPhaseScope updatePhase(UiPhase::Update);
     updateCopy();
+    syncGreeterHeaderAndAvatar(renderer);
     syncRegularExtras(renderer);
   }
 
@@ -1338,6 +1646,12 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
         }
     );
     m_widgetLayer->setVisible(false);
+    if (m_clockHeader != nullptr) {
+      m_clockHeader->setVisible(false);
+    }
+    if (m_coverHintRow != nullptr) {
+      m_coverHintRow->setVisible(false);
+    }
     m_loginPanel->setVisible(false);
     m_passwordField->setVisible(false);
     if (m_passwordRevealButton != nullptr) {
@@ -1367,26 +1681,27 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   m_wallpaper->setVisible(true);
   m_widgetLayer->setVisible(true);
   const bool loginVisible = isLoginBoxEnabled();
+  const bool showLoginStep = loginVisible && (m_loginRevealed || m_revealProgress > 0.01F);
   const lockscreen_login_box::LoginBoxStyle loginStyle = resolveLoginStyle();
-  m_loginPanel->setVisible(loginVisible);
-  m_loginContentRow->setVisible(loginVisible);
-  m_passwordField->setVisible(loginVisible);
+  m_loginPanel->setVisible(showLoginStep);
+  m_loginContentRow->setVisible(showLoginStep);
+  m_passwordField->setVisible(showLoginStep);
   if (m_passwordRevealButton != nullptr) {
-    const bool showReveal = loginVisible && loginStyle.showPasswordReveal;
+    const bool showReveal = showLoginStep && loginStyle.showPasswordReveal;
     m_passwordRevealButton->setVisible(showReveal);
     if (!showReveal) {
       m_passwordField->setPasswordRevealed(false);
       m_passwordRevealButton->setGlyph("eye");
     }
   }
-  m_loginButton->setVisible(loginVisible && loginStyle.showLoginButton);
+  m_loginButton->setVisible(showLoginStep && loginStyle.showLoginButton);
 
-  const bool regular = loginVisible && loginStyle.layout == lockscreen_login_box::LayoutMode::Regular;
+  const bool regular = showLoginStep && loginStyle.layout == lockscreen_login_box::LayoutMode::Regular;
   ensureLayoutChipInPasswordRow();
   if (regular && loginStyle.showSessionButtons) {
     rebuildSessionButtons();
   }
-  const bool showSession = regular && loginStyle.showSessionButtons && !m_sessionButtons.empty();
+  const bool showSession = showLoginStep && loginStyle.showSessionButtons && !m_sessionButtons.empty();
   const bool showInfoConfigured = regular && lockscreen_login_box::styleShowsInfoExtras(loginStyle);
   float panelHeight = lockscreen_login_box::defaultPanelHeight(loginStyle.layout, showSession, showInfoConfigured);
   float panelWidth = lockscreen_login_box::defaultPanelWidth(sw, loginStyle.layout);
@@ -1446,43 +1761,107 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     }
   }
 
-  m_loginPanel->setFill(loginStyle.panelFill);
-  m_loginPanel->setBorder(colorForRole(ColorRole::OutlineVariant, loginStyle.panelOpacity), Style::borderWidth);
-  m_loginPanel->setStyleRadius(loginStyle.panelRadius);
-  m_loginPanel->setSoftness(1.0F);
-  m_loginPanel->setClipChildren(true);
+  m_loginPanel->setFill(rgba(0.0F, 0.0F, 0.0F, 0.0F));
+  m_loginPanel->setBorder(rgba(0.0F, 0.0F, 0.0F, 0.0F), 0.0F);
+  m_loginPanel->setStyleRadius(0.0F);
+  m_loginPanel->setSoftness(0.0F);
+  m_loginPanel->setClipChildren(false);
+  m_loginPanel->setJustify(FlexJustify::Center);
 
-  const float contentWidth = std::max(0.0F, panelWidth - 2.0F * Style::spaceLg);
+  if (m_avatarContainer != nullptr) {
+    m_avatarContainer->setFill(colorForRole(ColorRole::SurfaceContainer, 0.85F));
+    m_avatarContainer->setBorder(colorForRole(ColorRole::Primary, 1.0F), 2.0F);
+    m_avatarContainer->setStyleRadius(60.0F);
+  }
 
-  m_loginPanel->setJustify(regular ? FlexJustify::Start : FlexJustify::Center);
+  const GreeterLayout greeterLayout = readGreeterLayout();
+  const float edgeMargin = std::max(50.0F, greeterLayout.margin);
+  const bool sideBySide = greeterLayout.align != GreeterAlign::Center;
+
+  m_loginPanel->setDirection(sideBySide ? FlexDirection::Horizontal : FlexDirection::Vertical);
+  m_loginPanel->setGap(sideBySide ? 18.0F : 12.0F);
+  if (m_loginDetailsCol != nullptr) {
+    m_loginDetailsCol->setAlign(sideBySide ? FlexAlign::Start : FlexAlign::Center);
+  }
+  if (m_usernameLabel != nullptr) {
+    m_usernameLabel->setTextAlign(sideBySide ? TextAlign::Start : TextAlign::Center);
+  }
+
+  panelWidth = std::min(sideBySide ? 450.0F : 320.0F, sw - 2.0F * Style::spaceLg);
+  panelHeight = sideBySide ? 152.0F : 236.0F;
+  if (greeterLayout.align == GreeterAlign::Left) {
+    panelX = std::round(edgeMargin);
+  } else if (greeterLayout.align == GreeterAlign::Right) {
+    panelX = std::round(sw - panelWidth - edgeMargin);
+  } else {
+    panelX = std::round((sw - panelWidth) * 0.5F);
+  }
+  panelY = std::round(sh * 0.49F - panelHeight * 0.5F);
+  panelX = util::clampOrdered(panelX, Style::spaceLg, sw - panelWidth - Style::spaceLg);
+  panelY = util::clampOrdered(panelY, 80.0F, sh - panelHeight - 120.0F);
+
+  if (m_clockHeader != nullptr) {
+    const bool showClock = loginVisible && (!m_loginRevealed || m_revealProgress < 0.99F);
+    m_clockHeader->setVisible(showClock);
+    if (showClock) {
+      const float clockW = std::min(420.0F, sw - 2.0F * Style::spaceLg);
+      const float clockH = 128.0F;
+      m_clockHeader->setAlign(FlexAlign::Center);
+      if (m_clockLabel != nullptr) m_clockLabel->setTextAlign(TextAlign::Center);
+      if (m_dateLabel != nullptr) m_dateLabel->setTextAlign(TextAlign::Center);
+      const float clockX = util::clampOrdered(
+          std::round(panelX + (panelWidth - clockW) * 0.5F),
+          Style::spaceLg,
+          sw - clockW - Style::spaceLg
+      );
+      const float clockY = std::round(panelY + (panelHeight - clockH) * 0.5F);
+      m_clockBaseX = clockX;
+      m_clockBaseY = clockY;
+      m_clockHeader->arrange(renderer, LayoutRect{clockX, clockY, clockW, clockH});
+    }
+  }
+
+  if (m_coverHintRow != nullptr) {
+    const bool showCoverHint = loginVisible && (!m_loginRevealed || m_revealProgress < 0.99F);
+    m_coverHintRow->setVisible(showCoverHint);
+    if (showCoverHint) {
+      const float hintW = 240.0F;
+      const float hintH = 28.0F;
+      const float hintX = std::round((sw - hintW) * 0.5F);
+      const float hintY = std::max(Style::spaceLg, sh - 68.0F);
+      m_coverHintRow->arrange(renderer, LayoutRect{hintX, hintY, hintW, hintH});
+    }
+  }
+
+  const float contentWidth = sideBySide
+      ? std::max(220.0F, panelWidth - 120.0F - 18.0F - 2.0F * Style::spaceMd)
+      : std::max(0.0F, panelWidth - 2.0F * Style::spaceMd);
+  if (m_loginDetailsCol != nullptr) {
+    m_loginDetailsCol->setMinWidth(contentWidth);
+    m_loginDetailsCol->setMaxWidth(contentWidth);
+  }
 
   const bool mediaReady = m_mpris != nullptr && m_mpris->activePlayer().has_value();
-  const bool weatherReady = m_weather != nullptr && m_weather->enabled() && m_weather->hasData();
-  const auto extras = lockscreen_login_box::resolveInfoExtrasVisibility(regular, loginStyle, mediaReady, weatherReady);
-  const bool showMedia = extras.showMedia;
-  const bool showWeather = extras.showWeather;
-  const bool showInfoExtras = showMedia || showWeather;
-  const bool weatherAlone = showWeather && !showMedia;
-  const bool mediaAlone = showMedia && !showWeather;
-  const float mediaBudget = lockscreen_login_box::infoExtraBudget(contentWidth, showMedia, showWeather);
-  const float weatherBudget = lockscreen_login_box::infoExtraBudget(contentWidth, showWeather, showMedia);
-  const int maxForecastDays = weatherAlone ? kForecastDayCountAlone : kForecastDayCountPaired;
-  // Placeholder until fonts/glyphs are scaled below; recomputed after contentScale.
+  const bool showMedia = loginVisible && loginStyle.showMedia && mediaReady;
+  const bool showWeather = false;
+  const bool weatherAlone = false;
+  const bool mediaAlone = showMedia;
+  const float mediaCardWidth = std::min(380.0F, sw - 2.0F * Style::spaceLg);
+  const float mediaBudget = std::max(120.0F, mediaCardWidth - 2.0F * Style::spaceMd);
+  const float weatherBudget = 0.0F;
+  const int maxForecastDays = 0;
   int forecastDaysFit = 0;
   const bool showLayoutChip =
-      loginVisible && loginStyle.showKeyboardLayout && m_layoutChip != nullptr && m_layoutChip->visible();
+      showLoginStep && loginStyle.showKeyboardLayout && m_layoutChip != nullptr && m_layoutChip->visible();
 
-  const lockscreen_login_box::RegularRowHeights rows = regular
-      ? lockscreen_login_box::regularRowHeights(panelHeight, showSession, showInfoExtras)
-      : lockscreen_login_box::RegularRowHeights{};
-  const float contentScale = regular ? rows.scale : 1.0F;
+  const float contentScale = 1.0F;
   m_regularContentScale = contentScale;
-  const float captionSize = Style::fontSizeCaption * contentScale;
-  const float bodySize = Style::fontSizeBody * contentScale;
-  const float mediaArtSize = kMediaArtSize * contentScale;
-  const float weatherGlyphSize = kWeatherGlyphSize * contentScale;
-  const float forecastGlyphSize = kForecastGlyphSize * contentScale;
-  const float sessionGlyphSize = 16.0F * contentScale;
+  const float captionSize = Style::fontSizeCaption;
+  const float bodySize = Style::fontSizeBody;
+  const float mediaArtSize = kMediaArtSize;
+  const float weatherGlyphSize = kWeatherGlyphSize;
+  const float forecastGlyphSize = kForecastGlyphSize;
+  const float sessionGlyphSize = 16.0F;
 
   forecastDaysFit = showWeather
       ? fitForecastDays(renderer, weatherBudget, weatherGlyphSize, forecastGlyphSize, captionSize, maxForecastDays)
@@ -1603,18 +1982,29 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_weatherMeta->setVisible(showWeather && weatherBudget >= 160.0F && !m_weatherMeta->text().empty());
   }
 
-  // Scale info / status / password / session by the same factor so extra panel
-  // height is shared, not absorbed only by session buttons.
   if (m_infoRow != nullptr) {
-    m_infoRow->setVisible(regular && showInfoExtras);
-    m_infoRow->setMaxWidth(contentWidth);
-    m_infoRow->setMinHeight(regular && showInfoExtras ? rows.info : 0.0F);
-    m_infoRow->setMaxHeight(regular && showInfoExtras ? rows.info : 0.0F);
-    m_infoRow->setFlexGrow(0.0F);
-    m_infoRow->setJustify((mediaAlone || weatherAlone) ? FlexJustify::Center : FlexJustify::Start);
+    m_infoRow->setVisible(showMedia);
+    if (showMedia) {
+      const float mediaCardHeight = 68.0F;
+      m_infoRow->setFill(colorForRole(ColorRole::Surface, 0.85F));
+      m_infoRow->setBorder(colorForRole(ColorRole::Primary, 0.85F), 1.5F);
+      m_infoRow->setStyleRadius(14.0F);
+      m_infoRow->setSoftness(1.0F);
+      m_infoRow->setMaxWidth(mediaCardWidth);
+      m_infoRow->setMinHeight(mediaCardHeight);
+      m_infoRow->setMaxHeight(mediaCardHeight);
+      m_infoRow->setJustify(FlexJustify::Center);
+      const float mediaX = util::clampOrdered(
+          std::round(panelX + (panelWidth - mediaCardWidth) * 0.5F),
+          Style::spaceLg,
+          sw - mediaCardWidth - Style::spaceLg
+      );
+      const float mediaY = std::min(panelY + panelHeight + 52.0F, sh - mediaCardHeight - 92.0F);
+      m_infoRow->arrange(renderer, LayoutRect{mediaX, mediaY, mediaCardWidth, mediaCardHeight});
+    }
   }
 
-  const float controlHeight = regular ? rows.password : Style::controlHeight;
+  const float controlHeight = 38.0F;
   m_loginContentRow->setMinHeight(controlHeight);
   m_loginContentRow->setMaxHeight(controlHeight);
   m_loginContentRow->setMaxWidth(contentWidth);
@@ -1622,32 +2012,35 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
 
   if (m_sessionRow != nullptr) {
     m_sessionRow->setVisible(showSession);
-    m_sessionRow->setMaxWidth(contentWidth);
-    m_sessionRow->setMinHeight(showSession ? rows.session : 0.0F);
-    m_sessionRow->setMaxHeight(showSession ? rows.session : 0.0F);
-    m_sessionRow->setFlexGrow(0.0F);
     if (showSession) {
-      const float gaps = Style::spaceSm * static_cast<float>(std::max<std::size_t>(1, m_sessionButtons.size()) - 1);
-      const float buttonMaxWidth = m_sessionButtons.empty()
-          ? contentWidth
-          : std::max(48.0F, (contentWidth - gaps) / static_cast<float>(m_sessionButtons.size()));
+      const float btnW = 104.0F;
+      const float btnH = 36.0F;
+      const float rowGap = Style::spaceSm;
+      const float count = static_cast<float>(m_sessionButtons.size());
+      const float sessionW = count * btnW + std::max(0.0F, count - 1.0F) * rowGap;
+      m_sessionRow->setMaxWidth(sessionW);
+      m_sessionRow->setMinHeight(btnH);
+      m_sessionRow->setMaxHeight(btnH);
       for (Button* button : m_sessionButtons) {
         if (button == nullptr) {
           continue;
         }
-        button->setMaxWidth(buttonMaxWidth);
-        button->setMinHeight(0.0F);
-        button->setMaxHeight(0.0F);
+        button->setMaxWidth(btnW);
+        button->setMinHeight(btnH);
+        button->setMaxHeight(btnH);
         button->setFillHeight(true);
         button->setGlyphSize(sessionGlyphSize);
         button->setFontSize(captionSize);
-        button->setStyleRadius(loginStyle.inputRadius);
+        button->setStyleRadius(10.0F);
       }
+      const float sessionX = std::max(Style::spaceLg, sw - sessionW - 40.0F);
+      const float sessionY = std::max(Style::spaceLg, sh - btnH - 36.0F);
+      m_sessionRow->arrange(renderer, LayoutRect{sessionX, sessionY, sessionW, btnH});
     }
   }
 
   if (showLayoutChip) {
-    m_layoutChip->setStyleRadius(loginStyle.inputRadius);
+    m_layoutChip->setStyleRadius(10.0F);
     m_layoutChip->setMaxWidth(kLayoutChipMaxWidth);
     m_layoutChip->setFontSize(captionSize);
     m_layoutChip->setGlyphSize(captionSize);
@@ -1655,52 +2048,54 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_layoutChip->setMaxHeight(controlHeight);
   }
 
-  m_passwordField->setSurfaceOpacity(loginStyle.inputOpacity);
-  m_passwordField->setFrameRadius(loginStyle.inputRadius);
+  m_passwordField->setSurfaceOpacity(0.85F);
+  m_passwordField->setFrameRadius(10.0F);
   m_passwordField->setTextAlign(loginStyle.centerPasswordText ? TextAlign::Center : TextAlign::Start);
   m_passwordField->setControlHeight(controlHeight);
   m_passwordField->setFontSize(bodySize);
 
-  const bool showLoginButton = loginVisible && loginStyle.showLoginButton;
+  const bool showLoginButton = showLoginStep && loginStyle.showLoginButton;
   m_loginButton->setVisible(showLoginButton);
   if (showLoginButton) {
-    m_loginButton->setStyleRadius(loginStyle.inputRadius);
+    m_loginButton->setStyleRadius(10.0F);
     m_loginButton->setSize(controlHeight, controlHeight);
     m_loginButton->setGlyphSize(sessionGlyphSize);
   }
 
   if (m_passwordRevealButton != nullptr) {
-    m_passwordRevealButton->setStyleRadius(loginStyle.inputRadius);
+    m_passwordRevealButton->setStyleRadius(10.0F);
     m_passwordRevealButton->setSize(controlHeight, controlHeight);
     m_passwordRevealButton->setGlyphSize(sessionGlyphSize);
   }
 
+  m_loginBaseX = panelX;
+  m_loginBaseY = panelY;
   m_loginPanel->arrange(renderer, LayoutRect{panelX, panelY, panelWidth, panelHeight});
 
-  // Auth panel: sibling above/below the login box (flips below when near the top edge).
+  // Auth status below the login area.
   if (m_authPanel != nullptr && m_authLabel != nullptr) {
     bool statusError = false;
     const std::string authText = resolveStatusText(loginStyle, statusError);
-    const bool showAuth = m_locked && !m_blackout && loginVisible && !authText.empty();
+    const bool showAuth = m_locked && !m_blackout && showLoginStep && !authText.empty();
     m_authPanel->setVisible(showAuth);
     m_authLabel->setVisible(showAuth);
     if (showAuth) {
       m_authLabel->setText(authText);
-      m_authLabel->setColor(colorSpecFromRole(statusError ? ColorRole::Error : ColorRole::OnSurfaceVariant));
-      const float authFontSize = captionSize + (regular ? contentScale : 1.0F);
+      m_authLabel->setColor(colorSpecFromRole(statusError ? ColorRole::Error : ColorRole::OnSurface));
+      const float authFontSize = captionSize + 1.0F;
       m_authLabel->setFontSize(authFontSize);
       m_authLabel->setEllipsize(TextEllipsize::End);
 
-      const float authPadV = Style::spaceMd * (regular ? contentScale : 1.0F);
-      const float authPadH = Style::spaceMd * (regular ? contentScale : 1.0F);
+      const float authPadV = 6.0F;
+      const float authPadH = Style::spaceMd;
       const float authW = panelWidth;
-      const float authH = authPadV * 2.0F + authFontSize;
+      const float authH = authPadV * 2.0F + authFontSize + 4.0F;
       const float labelMaxW = std::max(0.0F, authW - authPadH * 2.0F);
 
       m_authPanel->setPadding(authPadV, authPadH);
-      m_authPanel->setFill(loginStyle.panelFill);
-      m_authPanel->setBorder(colorForRole(ColorRole::OutlineVariant, loginStyle.panelOpacity), Style::borderWidth);
-      m_authPanel->setStyleRadius(loginStyle.panelRadius);
+      m_authPanel->setFill(colorForRole(ColorRole::Surface, 0.78F));
+      m_authPanel->setBorder(colorForRole(statusError ? ColorRole::Error : ColorRole::Primary, 0.75F), 1.0F);
+      m_authPanel->setStyleRadius(10.0F);
       m_authPanel->setSoftness(1.0F);
       m_authPanel->setMinWidth(authW);
       m_authPanel->setMaxWidth(authW);
@@ -1708,14 +2103,12 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
       m_authPanel->setMaxHeight(authH);
       m_authLabel->setMaxWidth(labelMaxW);
 
-      const float authGap = Style::spaceSm;
       const float authX = panelX;
-      const float authYAbove = panelY - authGap - authH;
-      const float authYBelow = panelY + panelHeight + authGap;
-      const float authY = (authYAbove >= Style::spaceLg) ? authYAbove : authYBelow;
+      const float authY = panelY + panelHeight + 6.0F;
       m_authPanel->arrange(renderer, LayoutRect{authX, authY, authW, authH});
     }
   }
+  applyRevealProgress();
   layoutTransitionCover();
   syncTransitionCover();
 }
@@ -1740,7 +2133,7 @@ void LockSurface::updateCopy() {
   if (m_authPanel != nullptr && m_authLabel != nullptr) {
     bool isError = false;
     const std::string text = resolveStatusText(style, isError);
-    const bool show = m_locked && !m_blackout && !text.empty() && isLoginBoxEnabled();
+    const bool show = m_locked && !m_blackout && m_loginRevealed && !text.empty() && isLoginBoxEnabled();
     m_authPanel->setVisible(show);
     m_authLabel->setVisible(show);
     if (show) {
@@ -1887,6 +2280,39 @@ void LockSurface::rebuildSessionButtons() {
     });
     m_sessionButtons.push_back(button.get());
     m_sessionRow->addChild(std::move(button));
+  }
+}
+
+void LockSurface::syncGreeterHeaderAndAvatar(Renderer& renderer) {
+  const std::string clockText = formatLocalTime("{:%H:%M}");
+  if (m_clockLabel != nullptr && clockText != m_lastClockText) {
+    m_clockLabel->setText(clockText);
+    m_lastClockText = clockText;
+  }
+  const std::string dateText = formatLocalTime("%A, %B %d, %Y");
+  if (m_dateLabel != nullptr && dateText != m_lastDateText) {
+    m_dateLabel->setText(dateText);
+    m_lastDateText = dateText;
+  }
+  if (m_usernameLabel != nullptr && m_usernameLabel->text() != m_user) {
+    m_usernameLabel->setText(m_user);
+  }
+  if (m_avatarImage != nullptr && m_avatarFallbackGlyph != nullptr) {
+    const std::string avatarPath =
+        m_config != nullptr ? shell::resolvedAvatarPath(nullptr, m_config->config()) : std::string{};
+    if (avatarPath != m_lastAvatarPath) {
+      if (!avatarPath.empty()) {
+        m_avatarImage->setSourceFile(
+            renderer, avatarPath, {.targetSize = 256, .mipmap = true, .centerSquareCrop = true}
+        );
+      } else {
+        m_avatarImage->clear(renderer);
+      }
+      m_lastAvatarPath = avatarPath;
+    }
+    const bool hasAvatar = !avatarPath.empty();
+    m_avatarImage->setVisible(hasAvatar);
+    m_avatarFallbackGlyph->setVisible(!hasAvatar);
   }
 }
 
@@ -2164,29 +2590,31 @@ void LockSurface::applyWallpaperTexture() {
     } else {
       loaded = m_pendingWallpaperLease.empty();
 
-      if (m_blurredWallpaperTexture.id != 0 && renderContext() != nullptr) {
-        renderContext()->backend().makeCurrentNoSurface();
-        renderContext()->textureManager().unload(m_blurredWallpaperTexture);
-        m_blurredWallpaperTexture = {};
-      }
-      if (m_blurIntensity > 0.0F && renderContext() != nullptr) {
+      m_blurredWallpaperTexture = {};
+      m_lightBlurredWallpaperTexture = {};
+      if (renderContext() != nullptr) {
         auto* renderer = renderContext();
         renderer->makeCurrent(renderTarget());
         static constexpr int kBlurRounds = 3;
-        const float blurRadius = m_blurIntensity * 40.0F;
         const std::uint32_t blurWidth = renderTarget().bufferWidth();
         const std::uint32_t blurHeight = renderTarget().bufferHeight();
         m_blurredWallpaperTexture = m_wallpaperBlurCache.get(
-            renderer->backend(), wallpaperTexture, blurWidth, blurHeight, blurRadius, kBlurRounds
+            renderer->backend(), wallpaperTexture, blurWidth, blurHeight, 32.0F, kBlurRounds
+        );
+        m_lightBlurredWallpaperTexture = m_wallpaperLightBlurCache.get(
+            renderer->backend(), wallpaperTexture, blurWidth, blurHeight, 5.0F, kBlurRounds
         );
       }
-      const TextureHandle textureToDisplay =
+      const TextureHandle heavyTex =
           m_blurredWallpaperTexture.id != 0 ? m_blurredWallpaperTexture : wallpaperTexture;
+      const TextureHandle lightTex =
+          m_lightBlurredWallpaperTexture.id != 0 ? m_lightBlurredWallpaperTexture : wallpaperTexture;
       m_wallpaper->setTextures(
-          textureToDisplay.id, {}, static_cast<float>(textureToDisplay.width),
-          static_cast<float>(textureToDisplay.height), 0.0F, 0.0F
+          heavyTex.id, lightTex.id,
+          static_cast<float>(heavyTex.width), static_cast<float>(heavyTex.height),
+          static_cast<float>(lightTex.width), static_cast<float>(lightTex.height)
       );
-      m_wallpaper->setTransition(WallpaperTransition::Fade, 0.0F, TransitionParams{});
+      m_wallpaper->setTransition(WallpaperTransition::Fade, m_revealProgress, TransitionParams{});
       m_wallpaper->setFillMode(m_wallpaperFillMode);
       m_wallpaper->setFillColor(m_wallpaperFillColor);
     }
@@ -2206,11 +2634,13 @@ void LockSurface::applyWallpaperTexture() {
 void LockSurface::releaseCaptureTextures() {
   if (renderContext() == nullptr) {
     m_blurredWallpaperTexture = {};
+    m_lightBlurredWallpaperTexture = {};
     m_captureSourceTexture = {};
     m_blurredDesktopTexture = {};
     m_transitionCaptureTexture = {};
     m_blurCache.destroy();
     m_wallpaperBlurCache.destroy();
+    m_wallpaperLightBlurCache.destroy();
     return;
   }
 

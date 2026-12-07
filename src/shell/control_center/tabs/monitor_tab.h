@@ -34,6 +34,9 @@ private:
   void rebuildCards(Renderer& renderer);
   void queueBrightness(const std::string& displayId, float value);
   void flushPendingBrightness(bool force = false);
+  void startScaleAnimation(const std::string& displayId, float targetScale);
+  void applyDisplayScaleImmediate(const std::string& displayId, float scaleValue);
+  void scheduleRecenterControlCenter();
 
   BrightnessService* m_brightness = nullptr;
   ConfigService* m_configService = nullptr;
@@ -46,7 +49,11 @@ private:
     Glyph* icon = nullptr;
     Slider* slider = nullptr;
     Label* valueLabel = nullptr;
+    Slider* scaleSlider = nullptr;
+    Label* scaleValueLabel = nullptr;
+    std::vector<std::pair<int, Button*>> scalePresetButtons;
     float lastBrightness = -1.0F;
+    float lastOutputScale = -1.0F;
     bool lastControllable = true;
     std::string lastDisplayInfo;
   };
@@ -65,6 +72,14 @@ private:
   std::chrono::steady_clock::time_point m_lastCommitAt;
   std::chrono::steady_clock::time_point m_ignoreStateUntil;
   Timer m_debounceTimer;
+  Timer m_scaleAnimTimer;
+  Timer m_recenterTimer;
+  std::string m_scaleAnimDisplayId;
+  float m_scaleAnimStart = 1.0F;
+  float m_scaleAnimTarget = 1.0F;
+  float m_scaleAnimLastSent = -1.0F;
+  int m_scaleAnimStep = 0;
+  int m_scaleAnimTotalSteps = 0;
   bool m_syncingSlider = false;
   bool m_active = false;
 };
