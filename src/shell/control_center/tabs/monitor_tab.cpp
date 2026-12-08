@@ -14,6 +14,10 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <sys/wait.h>
@@ -44,6 +48,78 @@ namespace {
 
   std::string formatScalePercent(float scaleValue) {
     return std::to_string(static_cast<int>(std::lround(scaleValue * 100.0F))) + "%";
+  }
+
+  void persistDisplayScaleToNiri(const std::string& displayId, float scaleValue) {
+    if (displayId.empty()) {
+      return;
+    }
+    for (const char ch : displayId) {
+      const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+          || ch == '-' || ch == '_' || ch == '.';
+      if (!ok) {
+        return;
+      }
+    }
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || home[0] == '\0') {
+      return;
+    }
+    const std::filesystem::path niriDir = std::filesystem::path(home) / ".config" / "niri";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(niriDir, ec)) {
+      return;
+    }
+    const std::filesystem::path filePath = niriDir / "outputs-scale.kdl";
+    std::map<std::string, std::string> saved;
+    if (std::ifstream in(filePath); in.is_open()) {
+      std::string line;
+      std::string currentOutput;
+      while (std::getline(in, line)) {
+        const auto first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+          continue;
+        }
+        const std::string_view trimmed(line.data() + first, line.size() - first);
+        if (trimmed.starts_with("output \"")) {
+          const auto endQuote = trimmed.find('"', 8);
+          if (endQuote != std::string_view::npos) {
+            currentOutput = std::string(trimmed.substr(8, endQuote - 8));
+          }
+        } else if (!currentOutput.empty() && trimmed.starts_with("scale ")) {
+          std::string val(trimmed.substr(6));
+          while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r' || val.back() == '\n')) {
+            val.pop_back();
+          }
+          if (!val.empty()) {
+            saved[currentOutput] = val;
+          }
+        } else if (trimmed.starts_with("}")) {
+          currentOutput.clear();
+        }
+      }
+    }
+
+    char scaleBuf[16];
+    std::snprintf(scaleBuf, sizeof(scaleBuf), "%.2f", static_cast<double>(scaleValue));
+    saved[displayId] = scaleBuf;
+
+    const std::filesystem::path tmpPath = niriDir / ".outputs-scale.kdl.tmp";
+    {
+      std::ofstream out(tmpPath, std::ios::trunc);
+      if (!out.is_open()) {
+        return;
+      }
+      out << "// Managed by Nexora Shell Monitor tab — persistent display scale overrides.\n";
+      for (const auto& [outName, outScale] : saved) {
+        out << "output \"" << outName << "\" {\n    scale " << outScale << "\n}\n";
+      }
+      out.flush();
+      if (!out.good()) {
+        return;
+      }
+    }
+    std::filesystem::rename(tmpPath, filePath, ec);
   }
 
   std::string buildDisplayListKey(const std::vector<BrightnessDisplay>& displays) {
@@ -652,6 +728,7 @@ void MonitorTab::startScaleAnimation(const std::string& displayId, float targetS
   m_recenterTimer.stop();
   if (delta < 0.01F) {
     applyDisplayScaleImmediate(displayId, clampedTarget);
+    persistDisplayScaleToNiri(displayId, clampedTarget);
     scheduleRecenterControlCenter();
     return;
   }
@@ -681,6 +758,7 @@ void MonitorTab::startScaleAnimation(const std::string& displayId, float targetS
     }
     if (m_scaleAnimStep >= m_scaleAnimTotalSteps) {
       m_scaleAnimTimer.stop();
+      persistDisplayScaleToNiri(m_scaleAnimDisplayId, m_scaleAnimTarget);
       scheduleRecenterControlCenter();
     }
   });
